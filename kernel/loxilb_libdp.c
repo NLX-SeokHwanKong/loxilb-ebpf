@@ -3490,6 +3490,8 @@ typedef struct ct_arg_struct
   uint32_t rid;
   uint8_t flush_mode;
   uint32_t tdaddr[4];
+  const uint32_t *v4addrs;
+  size_t v4count;
   uint16_t tdport;
   uint16_t tzone;
   uint8_t tl4proto;
@@ -3503,6 +3505,7 @@ typedef struct ct_arg_struct
 enum {
   CT_FLUSH_RID_MATCH_OR_ZERO = 0,
   CT_FLUSH_RID_ZERO_ONLY = 1,
+  CT_FLUSH_RID_ZERO_NO_NAT = 2,
 };
 
 static int
@@ -4012,7 +4015,11 @@ ll_ct_map_ent_rm_vtuple(int tid, void *k, void *ita)
     return 0;
   }
 
-  if (as->flush_mode == CT_FLUSH_RID_ZERO_ONLY) {
+  if (as->flush_mode == CT_FLUSH_RID_ZERO_NO_NAT) {
+    if (adat->ctd.rid != 0 || adat->ctd.xi.nat_flags != 0) {
+      return 0;
+    }
+  } else if (as->flush_mode == CT_FLUSH_RID_ZERO_ONLY) {
     if (adat->ctd.rid != 0) {
       return 0;
     }
@@ -4022,7 +4029,14 @@ ll_ct_map_ent_rm_vtuple(int tid, void *k, void *ita)
     }
   }
 
-  if (key->v6) {
+  if (as->v4count) {
+    if (key->dport != as->tdport && key->sport != as->tdport) return 0;
+    for (size_t i = 0; i < as->v4count; i++) {
+      dm |= key->dport == as->tdport && key->daddr[0] == as->v4addrs[i];
+      sm |= key->sport == as->tdport && key->saddr[0] == as->v4addrs[i];
+      if (dm || sm) break;
+    }
+  } else if (key->v6) {
     dm = ll_addr6_eq(&key->daddr[0], &as->tdaddr[0]);
     sm = ll_addr6_eq(&key->saddr[0], &as->tdaddr[0]);
   } else {
@@ -4130,8 +4144,8 @@ ll_map_ct_rm_any(void)
   if (as) free(as);
 }
 
-int
-llb_flush_ct_by_nat(void *k, uint32_t rid)
+static int
+llb_flush_ct_by_nat_match(void *k, uint32_t rid, const uint32_t *addresses, size_t count)
 {
   dp_map_ita_t it;
   struct dp_nat_key *nk = k;
@@ -4158,6 +4172,9 @@ llb_flush_ct_by_nat(void *k, uint32_t rid)
   if (rid & (1U << 31)) {
     mode = CT_FLUSH_RID_ZERO_ONLY;
     rid &= ~(1U << 31);
+  } else if (rid & (1U << 30)) {
+    mode = CT_FLUSH_RID_ZERO_NO_NAT;
+    rid &= ~(1U << 30);
   }
 
   as->curr_ns = ns;
@@ -4168,6 +4185,8 @@ llb_flush_ct_by_nat(void *k, uint32_t rid)
   as->tl4proto = nk->l4proto;
   as->tv6 = nk->v6;
   DP_XADDR_CP(as->tdaddr, nk->daddr);
+  as->v4addrs = addresses;
+  as->v4count = count;
 
   memset(&it, 0, sizeof(it));
   it.next_key = &next_key;
@@ -4186,6 +4205,21 @@ llb_flush_ct_by_nat(void *k, uint32_t rid)
   return ret;
 }
 
+
+int
+llb_flush_ct_by_nat(void *k, uint32_t rid)
+{
+  return llb_flush_ct_by_nat_match(k, rid, NULL, 0);
+}
+
+int
+llb_flush_ct_by_nat_v4_set(void *k, const uint32_t *addresses, size_t count)
+{
+  const struct dp_nat_key *key = k;
+  if (!key || key->v6 || key->l4proto != IPPROTO_UDP || !addresses || !count)
+    return -EINVAL;
+  return llb_flush_ct_by_nat_match(k, 1U << 30, addresses, count);
+}
 
 static void
 llb_set_rlims(void)
