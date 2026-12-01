@@ -35,8 +35,6 @@ dp_sel_quic_cid(void *ctx, struct xfi *xf, struct dp_proxy_tacts *act)
 {
   struct dp_quic_cid_stats *st;
   struct mf_xfrm_inf *nxfrm_act;
-  const __u8 *p;
-  void *dend;
   __u32 key = act->ca.cidx;
   __u32 sid;
   uint16_t sel = -1;
@@ -44,15 +42,32 @@ dp_sel_quic_cid(void *ctx, struct xfi *xf, struct dp_proxy_tacts *act)
   int parsed = 0;
 
   if (xf->l34m.nw_proto == IPPROTO_UDP && act->quic_sid_len == QUIC_SID_LEN) {
-    p = DP_ADD_PTR(DP_PDATA(ctx), xf->pm.l4_off + sizeof(struct udphdr));
-    dend = DP_TC_PTR(DP_PDATA_END(ctx));
+#ifdef LL_TC_EBPF
+    /* Read the CID prefix even when it crosses the skb's linear head. */
+    struct {
+      struct udphdr udp;
+      __u8 payload[QUIC_SID_OFF + QUIC_SID_LEN];
+    } prefix;
+    const __u32 need = sizeof(prefix.udp) + sizeof(prefix.payload);
+    const __u8 *p = prefix.payload;
+
+    if (dp_pktbuf_read(ctx, xf->pm.l4_off, &prefix, need) == 0 &&
+        bpf_ntohs(prefix.udp.len) >= need &&
+#else
+    const __u8 *p = DP_ADD_PTR(DP_PDATA(ctx), xf->pm.l4_off + sizeof(struct udphdr));
+    void *dend = DP_TC_PTR(DP_PDATA_END(ctx));
 
     if (quic_has_sid(p, dend) &&
+#endif
         !quic_is_long(p[0]) && quic_fixed_bit_ok(p[0]) &&
         quic_cr(p[QUIC_DCID_OFF]) == act->quic_cr) {
       /* The packet is read here only: the loop compares this scalar, which keeps
        * the verifier's cost of the loop independent of the packet parsing. */
+#ifdef LL_TC_EBPF
+      __builtin_memcpy(&sid, p + QUIC_SID_OFF, sizeof(sid));
+#else
       sid = quic_sid_v4(p);
+#endif
       parsed = 1;
       for (i = 0; i < LLB_MAX_NXFRMS && i < act->nxfrm; i++) {
         nxfrm_act = &act->nxfrms[i];
