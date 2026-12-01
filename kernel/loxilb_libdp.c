@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <getopt.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 #include <locale.h>
 #include <unistd.h>
@@ -40,6 +41,16 @@
 #include "../common/pdi.h"
 #include "../common/common_frame.h"
 #include "../common/sockproxy.h"
+
+/* Keep the NAT map value layout compatible with the existing datapath ABI. */
+_Static_assert(sizeof(struct dp_proxy_tacts) == 1880, "dp_proxy_tacts size");
+_Static_assert(offsetof(struct dp_proxy_tacts, sel_type) == 42, "dp_proxy_tacts sel_type");
+_Static_assert(offsetof(struct dp_proxy_tacts, lts) == 56, "dp_proxy_tacts lts");
+_Static_assert(offsetof(struct dp_proxy_tacts, pmhh) == 72, "dp_proxy_tacts pmhh");
+_Static_assert(offsetof(struct dp_proxy_tacts, quic_sid_len) == 85, "dp_proxy_tacts quic_sid_len");
+_Static_assert(offsetof(struct dp_proxy_tacts, quic_cr) == 86, "dp_proxy_tacts quic_cr");
+_Static_assert(offsetof(struct dp_proxy_tacts, nxfrms) == 88, "dp_proxy_tacts nxfrms");
+_Static_assert(offsetof(struct dp_proxy_tacts, host_url) == 1624, "dp_proxy_tacts host_url");
 
 #ifndef PATH_MAX
 #define PATH_MAX  4096
