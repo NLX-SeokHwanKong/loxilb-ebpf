@@ -113,6 +113,7 @@ typedef struct llb_dp_struct
   int cgfd;
   int smfd;
   int egr_hooks;
+  int quic_cid_avail;
   int nodenum;
   llb_dp_map_t maps[LL_DP_MAX_MAP];
   llb_dp_link_t links[LLB_INTERFACES];
@@ -136,6 +137,9 @@ typedef struct llb_dp_struct
 
 llb_dp_struct_t *xh;
 static uint64_t lost;
+
+static int llb_dp_link_attach_common(const char *ifname, const char *psec,
+                                     int mp_type, int unload, int *quic_cid_avail);
 
 static inline unsigned int
 bpf_num_possible_cpus(void)
@@ -1441,8 +1445,9 @@ llb_loader_init(llb_dp_struct_t *xh)
     return ret;
   }
 
-  ret = llb_dp_link_attach(LLB_MGMT_CHANNEL, TC_LL_SEC_DEFAULT,
-                           LL_BPF_MOUNT_TC, 0);
+  /* Only the TC objects can reach NAT endpoint selection. */
+  ret = llb_dp_link_attach_common(LLB_MGMT_CHANNEL, TC_LL_SEC_DEFAULT,
+                                  LL_BPF_MOUNT_TC, 0, &xh->quic_cid_avail);
 
   if (ret != 0 ) {
     close(fd);
@@ -3699,10 +3704,10 @@ llb_psec_setup(const char *psec, struct bpf_object *obj)
   return 0;
 }
 
-static void * 
-llb_ebpf_link_attach(struct libbpf_cfg *cfg)
+static struct bpf_object *
+llb_ebpf_link_attach(struct libbpf_cfg *cfg, int *quic_cid_avail)
 {
-  void *robj = NULL;
+  struct bpf_object *robj, *egr_obj = NULL;
 
   if (cfg->tc_bpf) {
     if (!(robj = libbpf_tc_attach(cfg, 0))) {
@@ -3714,12 +3719,17 @@ llb_ebpf_link_attach(struct libbpf_cfg *cfg)
       memcpy(&ecfg, cfg, sizeof(*cfg));
       ecfg.ifname = ecfg.ifname_buf;
       strcpy(ecfg.filename, LLB_FP_IMG_BPF_EGR);
-      if (!(libbpf_tc_attach(&ecfg, 1))) {
+      egr_obj = libbpf_tc_attach(&ecfg, 1);
+      if (!egr_obj) {
         libbpf_tc_detach(cfg, 0);
         return NULL;
       }
     }
 
+    if (quic_cid_avail) {
+      *quic_cid_avail = bpf_object__find_map_by_name(robj, "quic_cid_stats") &&
+        (!egr_obj || bpf_object__find_map_by_name(egr_obj, "quic_cid_stats"));
+    }
     return robj;
   } else {
     return libbpf_xdp_attach(cfg);
@@ -3746,11 +3756,9 @@ llb_ebpf_link_detach(struct libbpf_cfg *cfg)
   }
 }
 
-int
-llb_dp_link_attach(const char *ifname,
-                   const char *psec, 
-                   int mp_type, 
-                   int unload)
+static int
+llb_dp_link_attach_common(const char *ifname, const char *psec,
+                          int mp_type, int unload, int *quic_cid_avail)
 {
   struct bpf_object *bpf_obj;
   struct libbpf_cfg cfg;
@@ -3808,7 +3816,7 @@ llb_dp_link_attach(const char *ifname,
     cfg.reuse_maps = 1;
   }
 
-  bpf_obj = llb_ebpf_link_attach(&cfg);
+  bpf_obj = llb_ebpf_link_attach(&cfg, quic_cid_avail);
   if (!bpf_obj && mp_type == LL_BPF_MOUNT_XDP && must_load) {
     llb_psec_del(psec);
     return -1;
@@ -3827,6 +3835,18 @@ llb_dp_link_attach(const char *ifname,
   }
 
   return 0;
+}
+
+int
+llb_dp_link_attach(const char *ifname, const char *psec, int mp_type, int unload)
+{
+  return llb_dp_link_attach_common(ifname, psec, mp_type, unload, NULL);
+}
+
+int
+llb_dp_quic_cid_avail(void)
+{
+  return xh->quic_cid_avail;
 }
 
 void

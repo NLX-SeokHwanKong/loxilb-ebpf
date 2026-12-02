@@ -67,6 +67,7 @@ struct ebpfcfg {
 
 void loxilb_set_loglevel(struct ebpfcfg *cfg);
 int loxilb_main(struct ebpfcfg *cfg);
+int llb_dp_quic_cid_avail(void);
 
 
 #endif
